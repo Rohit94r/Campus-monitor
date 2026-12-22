@@ -32,6 +32,8 @@ def user_or_ip(request: Request) -> str:
     return f"u:{principal}" if principal else f"ip:{client_ip(request)}"
 
 
+# NOTE: the default limit is evaluated per client IP (before auth resolves a user); /internal/*
+# endpoints are @limiter.exempt. Per-user keys apply only to explicit @limiter.limit routes.
 _s = get_settings()
 limiter = Limiter(
     key_func=user_or_ip,

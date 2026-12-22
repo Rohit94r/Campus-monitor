@@ -234,7 +234,9 @@ def test_bulk_import_server_path(
             == 403
         )
         r = client.post(
-            f"{API}/enrollment/bulk", json={"root_path": str(root)}, headers=admin_headers
+            f"{API}/enrollment/bulk",
+            json={"root_path": str(root), "consent_reference": "F-1"},
+            headers=admin_headers,
         )
         assert r.status_code == 200, r.text
         rep = r.json()
@@ -250,7 +252,9 @@ def test_bulk_import_server_path(
 
         # idempotent re-run
         rep2 = client.post(
-            f"{API}/enrollment/bulk", json={"root_path": str(root)}, headers=admin_headers
+            f"{API}/enrollment/bulk",
+            json={"root_path": str(root), "consent_reference": "F-1"},
+            headers=admin_headers,
         ).json()
         assert rep2["persons_created"] == 0 and rep2["persons_existing"] == 4
         assert rep2["images_enrolled"] == 0 and rep2["images_duplicate"] == 8
@@ -278,6 +282,7 @@ def test_bulk_import_zip(client, admin_headers, fake_engine, fake_store):
     r = client.post(
         f"{API}/enrollment/bulk",
         files={"archive": ("e.zip", buf.getvalue(), "application/zip")},
+        data={"consent_reference": "F-1"},
         headers=admin_headers,
     )
     assert r.status_code == 200, r.text
@@ -307,7 +312,7 @@ def test_bulk_strict_refuses_duplicate_identity(db, tmp_path, fake_engine, fake_
         d.mkdir(parents=True)
         (d / "a.jpg").write_bytes(shared)
     folders = svc.scan_root(tmp_path)
-    rep = svc.bulk_import(db, folders, actor=None, strict=True)
+    rep = svc.bulk_import(db, folders, actor=None, strict=True, consent_reference="F-1")
     assert rep["images_enrolled"] == 1
     assert rep["images_failed"] == [
         {"path": "students/S2_B/a.jpg", "reason": "POSSIBLE_DUPLICATE_IDENTITY"}
@@ -319,7 +324,7 @@ def test_bulk_invalid_code_and_cap(db, tmp_path, fake_engine, fake_store):
     d = tmp_path / "students" / "bad!code_Name"
     d.mkdir(parents=True)
     (d / "a.jpg").write_bytes(make_image(1))
-    rep = svc.bulk_import(db, svc.scan_root(tmp_path), actor=None)
+    rep = svc.bulk_import(db, svc.scan_root(tmp_path), actor=None, consent_reference="F-1")
     assert (
         rep["images_failed"][0]["reason"] == "INVALID_PERSON_CODE" and rep["persons_created"] == 0
     )
@@ -328,7 +333,9 @@ def test_bulk_invalid_code_and_cap(db, tmp_path, fake_engine, fake_store):
     from app.core.errors import APIError
 
     with pytest.raises(APIError) as e:
-        svc.bulk_import(db, svc.scan_root(tmp_path), actor=None, max_images=0)
+        svc.bulk_import(
+            db, svc.scan_root(tmp_path), actor=None, max_images=0, consent_reference="F-1"
+        )
     assert e.value.status_code == 413
 
 
@@ -349,3 +356,56 @@ def test_reindex(client, admin_headers, operator_headers, make_person, db, fake_
         "failed": 1,
     }
     assert client.post(f"{API}/enrollment/reindex", headers=operator_headers).status_code == 403
+
+
+def test_scan_zip_strips_single_wrapper_dir():
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        zf.writestr("enroll/students/S1_Asha_Patel/a.jpg", b"x")
+        zf.writestr("enroll/teachers/T1_Dr_Rao/b.png", b"y")
+        zf.writestr("__MACOSX/enroll/._x", b"z")
+    folders = svc.scan_zip(zipfile.ZipFile(io.BytesIO(buf.getvalue())))
+    assert {(f.role, f.code) for f in folders} == {("student", "S1"), ("teacher", "T1")}
+    buf2 = io.BytesIO()
+    with zipfile.ZipFile(buf2, "w") as zf:
+        zf.writestr("students/S2_B/a.jpg", b"x")
+    assert [f.code for f in svc.scan_zip(zipfile.ZipFile(io.BytesIO(buf2.getvalue())))] == ["S2"]
+
+
+# ---- consent enforcement ----------------------------------------------------------------
+def test_consent_required_for_create_and_enroll(
+    client, operator_headers, make_person, db, fake_engine, fake_store
+):
+    body = {"person_code": "S50", "name": "No Consent", "role": "student"}
+    r = client.post(f"{API}/persons", json=body, headers=operator_headers)
+    assert r.status_code == 422 and r.json()["error"]["code"] == "CONSENT_REQUIRED"
+    assert db.scalars(select(Person).where(Person.person_code == "S50")).first() is None
+    # reference alone records consent timestamp
+    r = client.post(
+        f"{API}/persons", json={**body, "consent_reference": "FORM-9"}, headers=operator_headers
+    )
+    assert r.status_code == 201 and r.json()["consent_recorded_at"] is not None
+    # legacy person without consent cannot get photos until consent is recorded
+    legacy = make_person("S51", consent_recorded_at=None)
+    r = _up(client, operator_headers, legacy, make_image(51))
+    assert r.status_code == 422 and r.json()["error"]["code"] == "CONSENT_REQUIRED"
+    r = client.patch(
+        f"{API}/persons/{legacy.id}",
+        json={"consent_reference": "FORM-10", "consent_recorded_at": "2026-01-01T00:00:00Z"},
+        headers=operator_headers,
+    )
+    assert r.status_code == 200
+    assert _up(client, operator_headers, legacy, make_image(51)).status_code == 200
+
+
+def test_bulk_requires_consent_reference(db, tmp_path, fake_engine, fake_store):
+    import pytest
+
+    from app.core.errors import APIError
+
+    d = tmp_path / "students" / "S1_A"
+    d.mkdir(parents=True)
+    (d / "a.jpg").write_bytes(make_image(1))
+    with pytest.raises(APIError) as e:
+        svc.bulk_import(db, svc.scan_root(tmp_path), actor=None)
+    assert e.value.status_code == 422 and e.value.code == "CONSENT_REQUIRED"

@@ -8,6 +8,7 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from app.models.camera import CameraZone, UnknownPolicy
 from app.models.enums import CameraKind, CameraStatus
 
 CAMERA_CODE_PATTERN = r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$"
@@ -21,6 +22,8 @@ class CameraCreate(BaseModel):
     location: str = Field(min_length=1, max_length=200)
     rtsp_url: str | None = Field(None, max_length=2000)
     kind: CameraKind = CameraKind.cctv
+    zone: CameraZone = CameraZone.other
+    unknown_policy: UnknownPolicy = UnknownPolicy.store
     active: bool = True
     config: dict[str, Any] = Field(default_factory=dict)
 
@@ -34,6 +37,8 @@ class CameraUpdate(BaseModel):
     location: str | None = Field(None, min_length=1, max_length=200)
     rtsp_url: str | None = Field(None, max_length=2000)
     kind: CameraKind | None = None
+    zone: CameraZone | None = None
+    unknown_policy: UnknownPolicy | None = None
     active: bool | None = None
     config: dict[str, Any] | None = None
 
@@ -45,6 +50,8 @@ class CameraOut(BaseModel):
     location: str
     rtsp_url: str | None = None  # masked unless admin
     kind: str
+    zone: str = "other"
+    unknown_policy: str = "store"
     active: bool
     status: str
     last_heartbeat_at: datetime | None = None

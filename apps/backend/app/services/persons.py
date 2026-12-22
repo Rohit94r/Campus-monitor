@@ -221,13 +221,22 @@ def create_person(
             "A person with this person_code already exists",
             {"existing_id": str(existing.id)},
         )
+    consent_at = aware(data.consent_recorded_at)
+    if consent_at is None and data.consent_reference and data.consent_reference.strip():
+        consent_at = datetime.now(UTC)
+    if get_settings().require_consent and consent_at is None:
+        raise APIError(
+            422,
+            "CONSENT_REQUIRED",
+            "Consent must be recorded (consent_recorded_at or consent_reference) before a person can be created",
+        )
     person = Person(
         person_code=data.person_code,
         name=data.name,
         role=data.role.value,
         department=data.department or None,
         email=data.email or None,
-        consent_recorded_at=aware(data.consent_recorded_at),
+        consent_recorded_at=consent_at,
         consent_reference=data.consent_reference or None,
         created_by=actor.id if actor else None,
     )

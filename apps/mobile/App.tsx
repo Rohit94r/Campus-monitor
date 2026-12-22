@@ -5,6 +5,7 @@ import Constants from "expo-constants";
 import SettingsScreen from "./src/screens/SettingsScreen";
 import CaptureScreen from "./src/screens/CaptureScreen";
 import ResultScreen from "./src/screens/ResultScreen";
+import ChangePasswordScreen from "./src/screens/ChangePasswordScreen";
 import HistoryScreen from "./src/screens/HistoryScreen";
 import { colors } from "./src/components/ui";
 import { KEYS, getItem, removeItem, setItem } from "./src/lib/storage";
@@ -79,7 +80,16 @@ export default function App() {
   const authed = !!token && !!user;
 
   let body: React.ReactNode;
-  if (!authed || tab === "settings") {
+  if (authed && user?.must_change_password) {
+    body = (
+      <ChangePasswordScreen
+        baseUrl={baseUrl}
+        token={token}
+        onDone={() => setUser({ ...user, must_change_password: false })}
+        onAuthError={logout}
+      />
+    );
+  } else if (!authed || tab === "settings") {
     body = <SettingsScreen baseUrl={baseUrl} user={user} onLoggedIn={onLoggedIn} onLogout={logout} />;
   } else if (current) {
     body = (

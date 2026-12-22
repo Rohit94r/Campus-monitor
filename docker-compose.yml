@@ -70,6 +70,7 @@ services:
       args:
         NEXT_PUBLIC_API_BASE_URL: ${NEXT_PUBLIC_API_BASE_URL:-}
         NEXT_PUBLIC_COLLEGE_NAME: ${NEXT_PUBLIC_COLLEGE_NAME:-Demo College}
+        BACKEND_INTERNAL_URL: http://backend:8000   # baked at build time (Next rewrites)
     container_name: cf-frontend
     environment:
       BACKEND_INTERNAL_URL: http://backend:8000

@@ -31,6 +31,7 @@ import json
 import mimetypes
 import os
 import sys
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -86,6 +87,21 @@ def fold_results(report: dict[str, Any], rel: str, results: list[dict[str, Any]]
     return summary
 
 
+def find_person_http(client, base: str, code: str) -> dict[str, Any] | None:
+    """Exact person_code lookup; paginates through every page of the search results."""
+    offset = 0
+    while True:
+        r = client.get(f"{base}/persons", params={"q": code, "limit": 100, "offset": offset})
+        r.raise_for_status()
+        data = r.json()
+        for p in data["items"]:
+            if p["person_code"].lower() == code.lower():
+                return p
+        offset += len(data["items"])
+        if not data["items"] or offset >= data["total"]:
+            return None
+
+
 # ---- HTTP mode --------------------------------------------------------------------------
 def run_http(folders: list[BulkFolder], args: argparse.Namespace) -> dict[str, Any]:
     import httpx
@@ -107,12 +123,7 @@ def run_http(folders: list[BulkFolder], args: argparse.Namespace) -> dict[str, A
         report = new_report()
         for folder in folders:
             rel = f"{folder.role}s/{folder.dirname}"
-            r = client.get(f"{base}/persons", params={"q": folder.code, "limit": 50})
-            r.raise_for_status()
-            person = next(
-                (p for p in r.json()["items"] if p["person_code"].lower() == folder.code.lower()),
-                None,
-            )
+            person = find_person_http(client, base, folder.code)
             created = False
             if person is None:
                 body = {"person_code": folder.code, "name": folder.name, "role": folder.role}
@@ -120,6 +131,7 @@ def run_http(folders: list[BulkFolder], args: argparse.Namespace) -> dict[str, A
                     body["department"] = args.department
                 if args.consent_reference:
                     body["consent_reference"] = args.consent_reference
+                    body["consent_recorded_at"] = datetime.now(UTC).isoformat()
                 r = client.post(f"{base}/persons", json=body)
                 if r.status_code != 201:
                     err = r.json().get("error", {}).get("code", r.status_code)
@@ -129,30 +141,28 @@ def run_http(folders: list[BulkFolder], args: argparse.Namespace) -> dict[str, A
                 report["persons_created"] += 1
             else:
                 report["persons_existing"] += 1
-            files = folder.files
             results: list[dict[str, Any]] = []
-            # The first 5 files by name are sent; the rest are skipped client-side.
-            usable = files[:MAX_IMAGES_PER_PERSON]
-            for fname, _loader in files[MAX_IMAGES_PER_PERSON:]:
-                results.append({"filename": fname, "status": "skipped_limit"})
-            multipart = [
-                (
-                    "files",
-                    (fname, loader(), mimetypes.guess_type(fname)[0] or "image/jpeg"),
+            # Same policy as in-process (limit_mode="skip"): send files in name order, one request
+            # each; once the person is full the API answers 409 IMAGE_LIMIT and the rest are
+            # reported as skipped_limit (duplicates do not consume room).
+            full = False
+            for fname, loader in folder.files:
+                if full:
+                    results.append({"filename": fname, "status": "skipped_limit"})
+                    continue
+                mime = mimetypes.guess_type(fname)[0] or "image/jpeg"
+                r = client.post(
+                    f"{base}/persons/{person['id']}/images",
+                    files=[("files", (fname, loader(), mime))],
                 )
-                for fname, loader in usable
-            ]
-            if multipart:
-                r = client.post(f"{base}/persons/{person['id']}/images", files=multipart)
                 if r.status_code == 200:
                     results.extend(r.json()["results"])
-                elif r.status_code == 409:  # IMAGE_LIMIT: already full; treat new ones as skipped
-                    results.extend({"filename": f, "status": "skipped_limit"} for f, _ in usable)
+                elif r.status_code == 409:
+                    full = True
+                    results.append({"filename": fname, "status": "skipped_limit"})
                 else:
                     reason = r.json().get("error", {}).get("code", str(r.status_code))
-                    results.extend(
-                        {"filename": f, "status": "failed", "reason": reason} for f, _ in usable
-                    )
+                    results.append({"filename": fname, "status": "failed", "reason": reason})
             s = fold_results(report, rel, results)
             report["persons"].append({"person_code": folder.code, "created": created, **s})
         return report
@@ -212,7 +222,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     ap.add_argument("--username", default=os.getenv("CF_USERNAME"))
     ap.add_argument("--password", default=os.getenv("CF_PASSWORD"))
     ap.add_argument("--department", default=None, help="department for newly created persons")
-    ap.add_argument("--consent-reference", default=None, help="consent form reference (recorded)")
+    ap.add_argument(
+        "--consent-reference",
+        default=None,
+        help="consent form/batch reference; REQUIRED unless REQUIRE_CONSENT=false",
+    )
     ap.add_argument("--insecure", action="store_true", help="do not verify TLS (dev only)")
     return ap.parse_args(argv)
 

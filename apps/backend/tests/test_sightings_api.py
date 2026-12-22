@@ -260,3 +260,9 @@ def test_reject_clears_person_keeps_previous(client, operator_headers, seeded, d
 def test_review_actions_need_operator(client, viewer_headers, seeded):
     s = seeded["s"][2]
     assert client.post(f"/api/v1/review/{s.id}/confirm", headers=viewer_headers).status_code == 403
+
+
+def test_q_filter_escapes_like_wildcards(client, viewer_headers):
+    for q in ("%", "_", "\\"):
+        r = client.get("/api/v1/sightings", params={"q": q}, headers=viewer_headers)
+        assert r.status_code == 200 and r.json()["total"] == 0

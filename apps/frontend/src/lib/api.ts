@@ -98,6 +98,7 @@ export function errorMessage(e: unknown): string {
       UNAUTHENTICATED: "Invalid credentials or session expired.",
       PAYLOAD_TOO_LARGE: "The file is too large.",
       UNSUPPORTED_MEDIA_TYPE: "Unsupported file type (use JPEG or PNG).",
+      PASSWORD_CHANGE_REQUIRED: "You must change your temporary password first. Open the dashboard, sign in and set a new password.",
     };
     return map[e.code] || e.message;
   }

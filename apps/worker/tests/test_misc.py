@@ -55,3 +55,18 @@ def test_detector_loads_if_model_available():
     if not os.path.exists(path):
         pytest.skip("YuNet model not present")
     assert FaceDetector(path).detect(np.zeros((240, 320, 3), np.uint8)) == []
+
+
+def test_recognize_crop_rounds_fractional_bbox():
+    from worker.jobs import recognize_crop
+
+    seen = {}
+
+    class C:
+        def post_crop(self, jpeg, meta):
+            seen.update(meta)
+            return {"status": "ok"}
+
+    recognize_crop("c", "t", (10.6, 20.4, 30.5, 40.49), "2024-01-01T00:00:00Z", {}, b"x", client=C())
+    assert seen["bbox"] == {"x": 11, "y": 20, "w": 30, "h": 40}
+    assert all(type(v) is int for v in seen["bbox"].values())

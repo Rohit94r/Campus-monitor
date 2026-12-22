@@ -29,6 +29,8 @@ class Settings(BaseSettings):
     tz: str = "UTC"
     log_level: str = "INFO"
     enable_docs: bool = False
+    # Consented-use guard: persons/enrollment require recorded consent (set false only for legacy data)
+    require_consent: bool = True
     college_name: str = "Demo College"
     college_logo_url: str = ""
     app_version: str = "0.1.0"

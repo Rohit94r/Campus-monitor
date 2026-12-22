@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import io
 import uuid
 from typing import Literal
 
 from fastapi import APIRouter, Depends, File, Form, Request, UploadFile
+from PIL import Image, UnidentifiedImageError
 from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
@@ -18,6 +20,26 @@ from app.services import recognize as svc
 router = APIRouter()
 
 
+SNIFF_MIME = {"JPEG": "image/jpeg", "PNG": "image/png", "WEBP": "image/webp"}
+
+
+def sniff_image(data: bytes, allowed: list[str] | None = None) -> None:
+    """Validate by content (not client Content-Type): Pillow format allowlist + pixel cap,
+    checked on the header only, BEFORE any cv2.imdecode."""
+    from app.services.enrollment import MAX_PIXELS
+
+    try:
+        with Image.open(io.BytesIO(data)) as img:
+            fmt, (w, h) = img.format, img.size
+    except (UnidentifiedImageError, OSError, SyntaxError, Image.DecompressionBombError):
+        raise APIError(422, "INVALID_IMAGE", "Not a valid image") from None
+    mime = SNIFF_MIME.get(fmt or "")
+    if mime is None or (allowed is not None and mime not in allowed):
+        raise APIError(415, "UNSUPPORTED_MEDIA_TYPE", "Allowed formats: jpeg, png, webp")
+    if w * h > MAX_PIXELS:
+        raise APIError(413, "PAYLOAD_TOO_LARGE", "Image dimensions too large")
+
+
 def read_image_upload(file: UploadFile, max_bytes: int, allowed: list[str]) -> bytes:
     if (file.content_type or "").lower() not in allowed:
         raise APIError(415, "UNSUPPORTED_MEDIA_TYPE", f"Allowed types: {', '.join(allowed)}")
@@ -26,6 +48,7 @@ def read_image_upload(file: UploadFile, max_bytes: int, allowed: list[str]) -> b
         raise APIError(413, "PAYLOAD_TOO_LARGE", f"Image exceeds {max_bytes // (1024 * 1024)} MB")
     if not data:
         raise APIError(422, "VALIDATION_ERROR", "Empty image")
+    sniff_image(data, allowed)
     return data
 
 
@@ -56,6 +79,8 @@ def recognize(
         redis=redis,
         settings=settings,
     )
+    if res.discarded:
+        return svc.result_payload(res, faces_detected=n_faces)
     svc.audit_action(
         db,
         actor=principal,

@@ -4,7 +4,7 @@ BACKEND_VENV ?= apps/backend/.venv
 PY ?= $(BACKEND_VENV)/bin/python
 BASE_URL ?= http://localhost:8080
 
-.PHONY: help env models up up-compreface up-dev up-all up-prod down logs ps build migrate seed test test-worker demo demo-rtsp backup restore retention lint fmt health
+.PHONY: help env models up up-compreface up-dev up-all up-prod down logs ps build migrate seed test test-worker setup sizing demo demo-rtsp backup restore retention lint fmt health
 
 help:
 	@grep -E '^[a-z-]+:.*?## ' Makefile | awk -F':.*?## ' '{printf "  %-16s %s\n", $$1, $$2}'
@@ -45,6 +45,10 @@ test: ## backend unit tests (needs apps/backend/.venv; see README)
 	cd apps/backend && .venv/bin/pytest
 test-worker:
 	cd apps/worker && .venv/bin/pytest
+setup: ## first-run local setup (scripts/setup.sh)
+	scripts/setup.sh
+sizing: ## capacity planning helper (scripts/ops/sizing.py)
+	python3 scripts/ops/sizing.py --help
 demo: ## end-to-end demo with file:// mock cameras (scripts/demo/run_demo.sh)
 	BASE_URL=$(BASE_URL) DEMO_CAMERA_MODE=file scripts/demo/run_demo.sh
 demo-rtsp: ## same demo but cameras read real RTSP via mediamtx (needs `make up-dev`)

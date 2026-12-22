@@ -6,6 +6,7 @@ import { useAuth } from "@/lib/auth";
 import { COLLEGE_LOGO_URL, COLLEGE_NAME } from "@/lib/format";
 import type { Role } from "@/lib/types";
 import { Button } from "./ui";
+import ChangePasswordGate from "./ChangePasswordGate";
 
 const NAV: { href: string; label: string; min: Role }[] = [
   { href: "/", label: "Overview", min: "viewer" },
@@ -49,6 +50,7 @@ export default function Shell({ children }: { children: ReactNode }) {
   }, [loading, user, router, path]);
 
   if (loading || !user) return <p className="p-10 text-center text-sm text-slate-500">Loading...</p>;
+  if (user.must_change_password) return <ChangePasswordGate />;
 
   const links = NAV.filter((n) => can(n.min));
   const nav = (

@@ -33,7 +33,13 @@ def _sighting(db, person, camera, seen, *, status="identified", conf=0.9, hits=1
 
 
 def test_create_and_duplicate(client, operator_headers, db):
-    body = {"person_code": "S1001", "name": "Asha Patel", "role": "student", "department": "CS"}
+    body = {
+        "person_code": "S1001",
+        "name": "Asha Patel",
+        "role": "student",
+        "department": "CS",
+        "consent_reference": "F-1",
+    }
     r = client.post(f"{API}/persons", json=body, headers=operator_headers)
     assert r.status_code == 201, r.text
     out = r.json()

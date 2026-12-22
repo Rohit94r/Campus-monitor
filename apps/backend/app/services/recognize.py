@@ -36,6 +36,23 @@ log = get_logger(__name__)
 
 
 def result_payload(res: SightingResult, *, faces_detected: int = 1) -> dict[str, Any]:
+    if res.discarded:
+        return {
+            "sighting_id": None,
+            "status": "discarded",
+            "display": "Discarded (camera policy: unknown faces are not stored)",
+            "confidence": 0.0,
+            "person": None,
+            "candidates": [],
+            "bbox": None,
+            "camera_id": res.camera_id,
+            "location": None,
+            "source": "discarded",
+            "deduplicated": False,
+            "faces_detected": faces_detected,
+            "seen_at": None,
+            "discarded": True,
+        }
     s, p = res.sighting, res.person
     bj = s.bbox_json or {}
     bbox = {k: bj[k] for k in ("x", "y", "w", "h")} if all(k in bj for k in "xywh") else None
@@ -134,6 +151,7 @@ def recognize_upload(
     to the camera itself (camera_id stays NULL), so CCTV camera status/counters only reflect the
     real stream; the sighting still carries source=mobile_camera."""
     settings = settings or get_settings()
+    policy_camera = camera  # the selected camera's unknown_policy applies even if not attributed
     if camera is not None and camera.kind != "mobile":
         location = location or camera.location or camera.name
         camera = None
@@ -187,6 +205,7 @@ def recognize_upload(
         created_by=created_by,
         redis=redis,
         settings=settings,
+        policy_camera=policy_camera,
     )
     return res, len(faces)
 

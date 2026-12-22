@@ -39,7 +39,7 @@ def recognize_crop(
     meta = {
         "camera_id": camera_id,
         "track_id": track_id,
-        "bbox": {"x": bbox[0], "y": bbox[1], "w": bbox[2], "h": bbox[3]},
+        "bbox": {"x": int(round(bbox[0])), "y": int(round(bbox[1])), "w": int(round(bbox[2])), "h": int(round(bbox[3]))},
         "frame_ts": frame_ts_iso,
         "frame_size": list(frame_size) if frame_size else None,
         "quality": quality,

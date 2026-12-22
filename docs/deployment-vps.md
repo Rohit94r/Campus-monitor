@@ -51,7 +51,9 @@ enables unattended security upgrades, and creates the `campusface` user (docker 
 Then, from your workstation, copy your SSH key to that user and log in as it:
 `ssh-copy-id campusface@<vps>`. Afterwards harden SSH yourself (the script deliberately does not touch
 `sshd_config` so it cannot lock you out): `PasswordAuthentication no`, `PermitRootLogin no`, then
-`sudo systemctl reload ssh`. Move/clone the repo to the service user's home (`/home/campusface/campusface`).
+`sudo systemctl reload ssh` (as your sudo-capable admin user).
+The `campusface` user has docker access but NO sudo by design: do every `sudo` step (bootstrap, cron install,
+sshd reload) as the admin user you used in step 2, and day-to-day `deploy.sh`/`backup.sh` as `campusface`. Move/clone the repo to the service user's home (`/home/campusface/campusface`).
 
 Docker note: published container ports bypass `ufw`. That is why the prod compose file publishes nothing but
 Caddy's 80/443 (CompreFace UI and dev RTSP bind to `127.0.0.1` only).
@@ -140,7 +142,9 @@ Open `https://campus.example.edu`, log in as `admin` with the generated `ADMIN_B
 first admin is created only when the users table is empty). You are forced to change the password. Then:
 
 1. Users -> create named `operator` and `viewer` accounts (role-based access: admin / operator / viewer).
-2. Remove `ADMIN_BOOTSTRAP_PASSWORD` from `.env` once rotated (it is only used on an empty database).
+2. Keep `ADMIN_BOOTSTRAP_PASSWORD` set in `.env` (do NOT delete it): with `ENV=production` the backend refuses to boot
+   if it is empty or a `CHANGE_ME` placeholder (`validate_production`). It is only used to create the first admin on an
+   empty database, so after rotation it is inert; the generated random value is fine.
 3. Cameras -> add each camera (name, location, RTSP URL). The worker picks them up within
    `WORKER_CAMERA_REFRESH_SECONDS` (30 s). RTSP credentials belong in the camera URL and are only visible to admins.
 4. Enrollment -> import persons and photos. Check the persons list shows image counts.
@@ -162,9 +166,23 @@ ssh -L 8001:127.0.0.1:8001 campusface@campus.example.edu
 #    then browse http://localhost:8001
 ```
 
+Either run the script (creates the admin user, an application "campusface" and a Face Recognition service
+through CompreFace's admin REST API and prints the key; `--write-env` stores it in `.env`):
+
+```bash
+./scripts/ops/compreface-key.sh --write-env      # reads COMPREFACE_UI_PORT from .env, talks to 127.0.0.1 only
+```
+
+STATUS: the script follows CompreFace 1.2.0's documented admin API but has not been executed against a live amd64
+CompreFace by the authors (no arm64 images). If a step fails it prints the HTTP body: use the UI instead.
+
 In the UI: Sign up (first account = CompreFace admin; use a strong password), Create Application
 ("campusface") -> Add Service -> type **Face Recognition** -> copy the **API key**. (Optionally also a
-Detection service and key.)
+Detection service and key.) The UI sign-up flow (tunnel to `http://<host>:8001`, create application, create Recognition service, copy the
+API key into `COMPREFACE_RECOGNITION_API_KEY`) is the official, supported path. On this project's test run the admin
+REST calls used by `compreface-key.sh` returned HTTP 401, and the key was created by a direct SQL insert into
+CompreFace's database as a fallback. That fallback is NOT a supported procedure and no script for it exists in the
+repo, so use the UI.
 
 ```bash
 # 3. put the key in .env and switch the engine
@@ -178,8 +196,10 @@ Important notes on switching engines:
 * Embeddings are engine-specific. After switching, persons enrolled under the other engine must be
   re-enrolled/re-indexed into the new one: Admin -> Engine -> Reindex (`engine.reindex`), or re-run the bulk
   import. Sightings already stored are unaffected.
-* Thresholds differ per engine (`MATCH_THRESHOLD_COMPREFACE`, `UNKNOWN_THRESHOLD_COMPREFACE`). Calibrate on
-  your own photos using the needs_review queue before trusting automatic identification.
+* Thresholds differ per engine. `.env.example` now ENABLES `MATCH_THRESHOLD_COMPREFACE=0.94` and
+  `UNKNOWN_THRESHOLD_COMPREFACE=0.80` (they apply only while `RECOGNITION_ENGINE=compreface`). Even so, CompreFace's
+  FaceNet build showed a false accept on the demo set (a non-enrolled look-alike scored 0.977): keep the review
+  queue in use and calibrate on your own photos (`scripts/demo/calibrate.py`). See `docs/known-limitations.md`.
 * The CompreFace healthcheck on `compreface-api` could only be written, not verified, on arm64 dev machines.
   If it flaps on your VPS check `docker compose logs compreface-api` and adjust the check in `docker-compose.yml`.
 * The `compreface-core` image variant is the default FaceNet build. The `arcface-r100` variant uses InsightFace
@@ -202,6 +222,7 @@ Important notes on switching engines:
 
 ```bash
 ./scripts/ops/backup.sh                               # manual backup now
+# cron.d needs root: run this as your sudo-capable admin user (campusface has no sudo), from the repo checkout
 sudo ./scripts/ops/retention-cron.sh install --user campusface   # nightly backup + daily retention (cron.d)
 ls -lh /var/backups/campusface
 ```
@@ -219,7 +240,7 @@ remember erased persons remain in older backups until those expire (documented i
 Restore (destructive; stops the app, restores data stores, restarts):
 
 ```bash
-./scripts/ops/restore.sh /var/backups/campusface/campusface-20260101T020000Z.tar.gpg
+./scripts/ops/restore.sh /var/backups/campusface/campusface-20260101T020000Z.tar.gpg   # add --with-compreface to also restore compreface.dump (otherwise skipped with a warning)
 ```
 
 Rehearse a restore on a scratch VPS before relying on it. After restore, `healthcheck.sh` and check the row
@@ -231,10 +252,15 @@ Policy is configured in `.env` (days, `0` = keep forever): `RETENTION_SNAPSHOTS_
 `RETENTION_RAW_EVENTS_DAYS=14`, `RETENTION_AUDIT_DAYS=365`, `RETENTION_SIGHTINGS_DAYS=180`.
 The job deletes expired snapshots from MinIO and old rows, and writes a `retention.run` audit entry.
 
+**Retention is enforced by default**: the compose stack contains a `retention` container (`cf-retention`) that runs
+the job every day at `RETENTION_RUN_HOUR_UTC` (default 03:00 UTC), so no host cron is needed. `healthcheck.sh` warns
+if no `retention.run` audit entry exists for the last 48 hours. The cron installer below is optional for retention and
+is still what schedules the nightly **backup**.
+
 ```bash
 ./scripts/ops/retention-cron.sh run --dry-run        # what would be deleted
 ./scripts/ops/retention-cron.sh run                  # delete now
-sudo ./scripts/ops/retention-cron.sh install         # daily at RETENTION_RUN_HOUR_UTC, logs in /var/log/campusface/
+sudo ./scripts/ops/retention-cron.sh install         # run as the sudo-capable admin user, not campusface; daily at RETENTION_RUN_HOUR_UTC, logs in /var/log/campusface/
 ```
 
 Right-to-erasure for a person: dashboard (admin) -> person -> Delete / Erase, or
@@ -289,11 +315,16 @@ if `docker stats` shows pressure. Do not run the CompreFace profile on a host wi
 | `compreface-api` unhealthy for minutes after first start | normal on first boot (JVM + DB migrations, `start_period` 120 s); wait, then check logs. |
 | MinIO image pull fails | `bitnamilegacy/minio` is a frozen mirror; mirror it into your own registry or switch to another S3 store (only `MINIO_ENDPOINT`/keys matter). |
 | Disk full | `docker system df`, `du -sh /var/backups/campusface`; lower `BACKUP_KEEP_DAYS` and snapshot retention; `docker image prune`. |
+| Every API call returns `403 PASSWORD_CHANGE_REQUIRED` | account has a temporary password: `POST /api/v1/auth/change-password` (see README); the first admin login must do this before anything else. |
+| backend refuses to start: `METRICS_TOKEN must be set` | production requires it; `scripts/gen-env.sh` generates one for new installs, add `METRICS_TOKEN=<random>` to an existing `.env`. Prometheus then scrapes the backend over the internal network with `Authorization: Bearer <token>`. |
 | Lost admin password | `docker compose exec backend python -m app.cli reset-password admin`. |
 
 ## 15. Scale-up and GPU notes
 
-* One 4 vCPU box handles roughly 4-6 cameras at `FRAME_SAMPLE_RATE=2` with the CPU recognition engine.
+* Planning figure for one 4 vCPU / 8 GB box: **about 10 cameras at 720p and `FRAME_SAMPLE_RATE=2`** with the SFace engine
+  (measured ~12% of one core and ~23 ms detection per 720p camera on arm64, extrapolated, not stress-tested; the worker is
+  capped at 2 CPUs / 1.5 GB). Frames are fully decoded before sampling, so use the cameras' sub-streams or lower
+  resolution: 1080p H.264 decode will dominate. With CompreFace on the same host plan for fewer (roughly 4-6).
   More cameras: raise `FRAME_SAMPLE_RATE` only if needed, shard cameras across several worker hosts
   (each worker takes a camera subset), and give CompreFace its own VM.
 * GPU: CompreFace publishes `-gpu` core images (NVIDIA only). On a GPU host replace the `compreface-core` image

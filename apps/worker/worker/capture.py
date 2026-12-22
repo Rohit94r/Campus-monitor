@@ -122,7 +122,6 @@ class CaptureWorker(threading.Thread):
         self._sleep = sleep or self._stop_evt.wait
         self._fps_window: list[float] = []
         self._down_since: float | None = None  # monotonic time of the last failure
-        self._ever_connected = False
         self._pending_recovery = False
 
     # public API used by the supervisor
@@ -145,10 +144,14 @@ class CaptureWorker(threading.Thread):
                 self.backoff.reset()
                 self.state.set(status="online", error=None)
                 metrics.CAMERA_UP.labels(cid).set(1)
-                self._pending_recovery = self._ever_connected  # logged on the first real frame
-                self._ever_connected = True
+                self._pending_recovery = self._down_since is not None  # real failure only; logged on the first real frame
                 log.info("capture_connected", camera_id=cid, url=redact(self.url))
-                self._read_loop(cap)
+                if self._read_loop(cap):  # looped file restarted: reopen immediately, no backoff/offline
+                    try:
+                        self.pipeline.flush(time.monotonic())
+                    except Exception:  # noqa: S110
+                        pass
+                    continue
             except Exception as e:
                 self.state.set(status="error", error=str(e)[:200])
                 log.warning("capture_error", camera_id=cid, error=str(e))
@@ -175,7 +178,8 @@ class CaptureWorker(threading.Thread):
         self.state.set(status="offline")
         log.info("capture_stopped", camera_id=cid)
 
-    def _read_loop(self, cap) -> None:
+    def _read_loop(self, cap) -> bool:
+        """Return True if a looped file hit EOF and should be reopened immediately."""
         is_file = is_file_source(self.url)
         native_fps = cap.get(cv2.CAP_PROP_FPS) or 25.0
         if native_fps <= 1 or native_fps > 240:
@@ -186,7 +190,7 @@ class CaptureWorker(threading.Thread):
         while not self._stop_evt.is_set():
             if not cap.grab():
                 if is_file and self.loop_file:
-                    return  # outer loop reopens the file immediately (backoff was reset)
+                    return True
                 fails += 1
                 if fails >= 3 or is_file:
                     raise ConnectionError("stream ended / read failed")
@@ -197,7 +201,7 @@ class CaptureWorker(threading.Thread):
                 delay = next_frame_at - time.monotonic()
                 if delay > 0:
                     if self._stop_evt.wait(delay):
-                        return
+                        return False
                 else:
                     next_frame_at = time.monotonic()
             now = time.monotonic()
@@ -226,6 +230,7 @@ class CaptureWorker(threading.Thread):
                 self.state.last_frame_at = datetime.now(UTC)
                 span = now - self._fps_window[0]
                 self.state.fps = (len(self._fps_window) - 1) / span if span > 0 else 0.0
+        return False
 
 
 def redact(url: str) -> str:

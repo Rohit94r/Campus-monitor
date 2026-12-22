@@ -227,3 +227,22 @@ def test_capture_recovery_is_logged_and_counted():
     assert len(opens) >= 2
     assert REGISTRY.get_sample_value("worker_reconnects_total", {"camera": "crecxxxxxx"}) == 1
     assert REGISTRY.get_sample_value("worker_detect_seconds_count", {"camera": "crec"}) >= 2
+
+
+def test_restart_on_config_change():
+    cl = FakeClient()
+    made = []
+
+    def factory(c):
+        w = FakeWorker(c)
+        w.camera_id = c["id"]
+        made.append(w)
+        return w
+
+    sup = Supervisor(cl, Settings(), factory)
+    cl.cams = [{**cam(1), "config": {"sample_rate": 1}}]
+    sup.sync()
+    cl.cams = [{**cam(1), "config": {"sample_rate": 2}}]
+    sup.sync()
+    assert len(made) == 2 and made[0].ev.is_set()
+    sup.shutdown()

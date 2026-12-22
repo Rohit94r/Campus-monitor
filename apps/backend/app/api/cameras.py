@@ -29,11 +29,17 @@ def camera_status(db: Session = Depends(get_db), _: Principal = Depends(require_
 def list_cameras(
     active: bool | None = None,
     kind: str | None = Query(None, pattern="^(cctv|mobile)$"),
+    zone: str | None = Query(
+        None, pattern="^(gate|entrance|corridor|classroom|common|perimeter|other)$"
+    ),
     db: Session = Depends(get_db),
     who: Principal = Depends(require_role("viewer")),
 ):
     admin = _is_admin(who)
-    return [svc.to_out(c, admin=admin) for c in svc.list_cameras(db, active=active, kind=kind)]
+    return [
+        svc.to_out(c, admin=admin)
+        for c in svc.list_cameras(db, active=active, kind=kind, zone=zone)
+    ]
 
 
 @router.post("/cameras", response_model=CameraOut, status_code=201)

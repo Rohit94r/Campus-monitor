@@ -248,3 +248,22 @@ def test_truly_empty_gallery_is_tagged(client, operator_headers, db, empty_engin
     assert r.status_code == 200
     s = db.scalars(select(Sighting)).one()
     assert s.bbox_json["quality"]["reason"] == "gallery_empty"
+
+
+def test_sniff_image_rejects_non_image_and_huge():
+    import io
+
+    import pytest
+    from PIL import Image
+
+    from app.api import recognize as r
+    from app.core.errors import APIError
+
+    with pytest.raises(APIError) as e:
+        r.sniff_image(b"not an image at all")
+    assert e.value.status_code == 422
+    buf = io.BytesIO()
+    Image.new("RGB", (8, 8)).save(buf, "PNG")
+    r.sniff_image(buf.getvalue(), ["image/png"])
+    with pytest.raises(APIError):
+        r.sniff_image(buf.getvalue(), ["image/jpeg"])

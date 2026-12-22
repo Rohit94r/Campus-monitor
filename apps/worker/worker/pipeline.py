@@ -38,7 +38,7 @@ class RqSender:
         if len(self.queue) > self.max_len:
             return False
         self.queue.enqueue(
-            recognize_crop, **job_args, job_timeout=60, result_ttl=0, failure_ttl=3600
+            recognize_crop, **job_args, job_timeout=90, result_ttl=0, failure_ttl=3600
         )
         return True
 

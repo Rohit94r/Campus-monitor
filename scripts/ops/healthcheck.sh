@@ -41,7 +41,7 @@ if [ $rc -eq 0 ]; then
   fi
 fi
 code="$("${CURL[@]}" -o /dev/null -w '%{http_code}' "$BASE/" 2>/dev/null)"
-check "frontend / returns 200 (got $code)" "$([ "$code" = 200 ] && echo 0 || echo 1)"
+check "frontend / reachable: 200 or login redirect (got $code)" "$({ [ "$code" = 200 ] || [ "$code" = 307 ] || [ "$code" = 302 ]; } && echo 0 || echo 1)"
 code="$("${CURL[@]}" -o /dev/null -w '%{http_code}' "$BASE/api/v1/persons" 2>/dev/null)"
 check "API requires auth (got $code)" "$([ "$code" = 401 ] || [ "$code" = 403 ] && echo 0 || echo 1)"
 for p in /metrics /api/v1/internal/cameras; do

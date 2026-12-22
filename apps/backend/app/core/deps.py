@@ -26,7 +26,7 @@ from app.models.user import User
 CSRF_HEADER = "x-requested-with"
 CSRF_VALUE = "campusface"
 SAFE_METHODS = {"GET", "HEAD", "OPTIONS"}
-PASSWORD_CHANGE_OK_SUFFIXES = ("/auth/change-password", "/auth/me")
+PASSWORD_CHANGE_OK_SUFFIXES = ("/auth/change-password", "/auth/me", "/auth/logout")
 
 
 @dataclass

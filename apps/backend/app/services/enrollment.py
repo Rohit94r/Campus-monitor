@@ -135,6 +135,13 @@ def enroll_images(
     strict: bool = False,
 ) -> list[dict[str, Any]]:
     settings = get_settings()
+    if settings.require_consent and person.consent_recorded_at is None:
+        raise APIError(
+            422,
+            "CONSENT_REQUIRED",
+            "Record consent for this person (PATCH consent_recorded_at) before enrolling photos",
+            {"person_id": str(person.id)},
+        )
     engine = get_engine_()
     store = get_store()
 
@@ -408,6 +415,7 @@ def scan_zip(zf: zipfile.ZipFile) -> list[BulkFolder]:
     """Same layout inside a zip. Rejects absolute/traversal names and zip bombs."""
     total = 0
     tree: dict[tuple[str, str], list[tuple[str, Callable[[], bytes]]]] = {}
+    entries: list[tuple[zipfile.ZipInfo, tuple[str, ...]]] = []
     for info in zf.infolist():
         if info.is_dir():
             continue
@@ -417,7 +425,14 @@ def scan_zip(zf: zipfile.ZipFile) -> list[BulkFolder]:
         path = PurePosixPath(info.filename.replace("\\", "/"))
         if path.is_absolute() or ".." in path.parts:
             raise APIError(422, "VALIDATION_ERROR", f"Unsafe path in archive: {info.filename}")
-        parts = path.parts
+        entries.append((info, path.parts))
+    # Strip ONE common wrapper directory (e.g. enrollment/students/...), ignoring macOS junk.
+    real = [p for _, p in entries if p and p[0] != "__MACOSX"]
+    if real and all(len(p) > 1 for p in real) and len({p[0] for p in real}) == 1:
+        if _role_for(real[0][0]) is None:
+            entries = [(i, p[1:]) for i, p in entries if p and p[0] == real[0][0]]
+    for info, parts in entries:
+        path = PurePosixPath(*parts) if parts else PurePosixPath(".")
         if len(parts) != 3 or _role_for(parts[0]) is None:
             continue
         if path.suffix.lower() not in IMAGE_EXTS:
@@ -458,6 +473,12 @@ def bulk_import(
     consent_reference: str | None = None,
     max_images: int | None = MAX_BULK_IMAGES,
 ) -> dict[str, Any]:
+    if get_settings().require_consent and not (consent_reference and consent_reference.strip()):
+        raise APIError(
+            422,
+            "CONSENT_REQUIRED",
+            "Bulk import requires consent_reference (consent form/batch reference) when REQUIRE_CONSENT is on",
+        )
     n_images = sum(min(len(f.files), MAX_IMAGES_PER_PERSON) for f in folders)
     if max_images is not None and n_images > max_images:
         raise APIError(
@@ -501,6 +522,9 @@ def bulk_import(
             report["persons_created"] += 1
         else:
             report["persons_existing"] += 1
+            if get_settings().require_consent and person.consent_recorded_at is None:
+                report["images_failed"].append({"path": rel, "reason": "CONSENT_REQUIRED"})
+                continue
         items: list[UploadItem] = []
         for fname, loader in folder.files:
             try:

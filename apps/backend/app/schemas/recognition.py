@@ -38,8 +38,8 @@ class CandidateOut(BaseModel):
 
 
 class RecognizeResult(BaseModel):
-    sighting_id: uuid.UUID
-    status: Literal["identified", "needs_review", "unknown", "confirmed", "rejected"]
+    sighting_id: uuid.UUID | None = None  # None when discarded by camera policy
+    status: Literal["identified", "needs_review", "unknown", "confirmed", "rejected", "discarded"]
     display: str
     confidence: float
     person: PersonBrief | None = None
@@ -50,7 +50,8 @@ class RecognizeResult(BaseModel):
     source: str
     deduplicated: bool = False
     faces_detected: int = 1
-    seen_at: datetime
+    seen_at: datetime | None = None
+    discarded: bool = False
 
 
 class CropMeta(BaseModel):

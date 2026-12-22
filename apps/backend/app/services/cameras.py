@@ -22,7 +22,7 @@ from app.core.config import get_settings
 from app.core.deps import Principal
 from app.core.errors import APIError
 from app.models import Camera, Sighting
-from app.models.enums import CameraKind, CameraStatus
+from app.models.enums import ROLE_RANK, CameraKind, CameraStatus, UserRole
 from app.schemas.cameras import (
     CameraCreate,
     CameraOut,
@@ -129,6 +129,8 @@ def to_out(cam: Camera, *, admin: bool) -> CameraOut:
         location=cam.location,
         rtsp_url=cam.rtsp_url if admin else mask_url(cam.rtsp_url),
         kind=cam.kind,
+        zone=cam.zone,
+        unknown_policy=cam.unknown_policy,
         active=cam.active,
         status=effective_status(cam),
         last_heartbeat_at=cam.last_heartbeat_at,
@@ -174,13 +176,15 @@ def get_camera_or_404(db: Session, camera_id: uuid.UUID) -> Camera:
 
 
 def list_cameras(
-    db: Session, *, active: bool | None = None, kind: str | None = None
+    db: Session, *, active: bool | None = None, kind: str | None = None, zone: str | None = None
 ) -> list[Camera]:
     stmt = select(Camera).order_by(Camera.name, Camera.camera_code)
     if active is not None:
         stmt = stmt.where(Camera.active.is_(active))
     if kind:
         stmt = stmt.where(Camera.kind == kind)
+    if zone:
+        stmt = stmt.where(Camera.zone == zone)
     return list(db.scalars(stmt).all())
 
 
@@ -200,6 +204,8 @@ def create_camera(
         location=data.location,
         rtsp_url=url,
         kind=data.kind.value,
+        zone=data.zone.value,
+        unknown_policy=data.unknown_policy.value,
         active=data.active,
         config_json=validate_config(data.config),
     )
@@ -218,6 +224,8 @@ def create_camera(
         {
             "camera_code": cam.camera_code,
             "kind": cam.kind,
+            "zone": cam.zone,
+            "unknown_policy": cam.unknown_policy,
             "active": cam.active,
             "has_url": bool(url),
         },
@@ -238,6 +246,17 @@ def update_camera(
     if not changes:
         return cam
     fields = sorted(changes)
+    policy_change = None
+    if changes.get("zone") is not None or changes.get("unknown_policy") is not None:
+        if actor is not None and ROLE_RANK.get(actor.role, 0) < ROLE_RANK[UserRole.admin]:
+            raise APIError(403, "FORBIDDEN", "Only admins can change zone or unknown_policy")
+    if changes.get("zone") is not None:
+        cam.zone = changes["zone"].value
+    if changes.get("unknown_policy") is not None:
+        new_policy = changes["unknown_policy"].value
+        if new_policy != cam.unknown_policy:
+            policy_change = {"from": cam.unknown_policy, "to": new_policy}
+        cam.unknown_policy = new_policy
     if "rtsp_url" in changes:
         cam.rtsp_url = normalize_source(changes["rtsp_url"])
     if "config" in changes:
@@ -261,6 +280,16 @@ def update_camera(
         {"camera_code": cam.camera_code, "fields": fields, "active": cam.active},
         request,
     )
+    if policy_change:
+        audit(
+            db,
+            actor,
+            "camera.policy_change",
+            "camera",
+            str(cam.id),
+            {"camera_code": cam.camera_code, "unknown_policy": policy_change, "zone": cam.zone},
+            request,
+        )
     db.commit()
     return cam
 

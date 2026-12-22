@@ -202,6 +202,12 @@ def run(
     try:
         data = api.login(user, pwd)
         if data["user"].get("must_change_password"):
+            try:  # a seeded demo admin from an earlier run avoids touching the bootstrap admin
+                api.login("demo_admin", demo_password())
+                data = None
+            except ApiError:
+                api.login(user, pwd)
+        if data is not None and data["user"].get("must_change_password"):
             # The bootstrap admin is blocked by the API until it changes its password. For the
             # DEMO we set it to DEMO_PASSWORD (documented in README); production never runs seed.
             api.request(

@@ -16,7 +16,12 @@ from sqlalchemy.orm import Session
 
 from app.core.config import Settings, get_settings
 from app.core.logging import get_logger
-from app.core.metrics import RECOGNITION_LATENCY, RECOGNITIONS, SIGHTINGS_DEDUPLICATED
+from app.core.metrics import (
+    FACES_DISCARDED,
+    RECOGNITION_LATENCY,
+    RECOGNITIONS,
+    SIGHTINGS_DEDUPLICATED,
+)
 from app.models import Camera, Person, RecognitionEventRaw, Sighting
 from app.models.enums import PersonStatus, SightingStatus
 from app.recognition.base import BBox, Candidate
@@ -40,12 +45,14 @@ class EngineResult:
 
 @dataclass
 class SightingResult:
-    sighting: Sighting
+    sighting: Sighting | None  # None when the face was discarded (camera unknown_policy=discard)
     decision: Decision
     deduplicated: bool
     person: Person | None
     candidates: list[dict[str, Any]] = field(default_factory=list)  # enriched, for the API
     event_id: uuid.UUID | None = None
+    discarded: bool = False
+    camera_id: uuid.UUID | None = None
 
 
 def resolve_candidates(
@@ -116,6 +123,7 @@ def record_recognition(
     redis=None,
     settings: Settings | None = None,
     now: datetime | None = None,
+    policy_camera: Camera | None = None,
 ) -> SightingResult:
     settings = settings or get_settings()
     now = now or datetime.now(UTC)
@@ -126,6 +134,16 @@ def record_recognition(
     scored = [sc for sc, _ in resolved]
     persons = {p.id: p for _, p in resolved}
     decision = decide(scored, match_t, unknown_t)
+    pc = policy_camera or camera
+    if (
+        pc is not None
+        and pc.unknown_policy == "discard"
+        and decision.status != SightingStatus.identified.value
+    ):
+        # Privacy policy: store NOTHING about this face (no snapshot, sighting, raw event).
+        FACES_DISCARDED.labels(str(pc.id)).inc()
+        log.info("face_discarded", camera_id=str(pc.id), decision=decision.status)
+        return SightingResult(None, decision, False, None, [], None, True, pc.id)
     # unknown decisions keep best candidate only in bbox_json.top_candidates (audit), person None
     place = camera.location if camera is not None else (location or None)
     camera_id = camera.id if camera is not None else None

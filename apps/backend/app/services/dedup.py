@@ -105,7 +105,8 @@ def find_existing(
 
     sid = _redis_get(redis, key)
     if sid is not None:
-        s = db.get(Sighting, sid)
+        # Lock the row and refresh it so a concurrent review (confirm/reject) is never overwritten.
+        s = db.get(Sighting, sid, with_for_update=True, populate_existing=True)
         if s is not None and _usable(s, person_id, frame_ts, window_seconds):
             return s, key
 
@@ -132,7 +133,42 @@ def find_existing(
     s = db.execute(stmt).scalar_one_or_none()
     if s is not None and _within(s, frame_ts, window_seconds):
         return s, key
+    if person_id is not None and camera_id is not None and track_id:
+        upgraded = _find_unknown_by_track(
+            db, redis, person_id, camera_id, track_id, frame_ts, window_seconds
+        )
+        if upgraded is not None:
+            return upgraded, key
     return None, key
+
+
+def _find_unknown_by_track(
+    db, redis, person_id, camera_id, track_id, frame_ts, window_seconds
+) -> Sighting | None:
+    """A track first seen as unknown/needs_review that now resolves to a person: return that
+    sighting (same camera, in window) so the caller upgrades it in place."""
+    sid = _redis_get(redis, track_key(camera_id, track_id))
+    if sid is None:
+        return None
+    s = _locked_unknown(db, sid, camera_id, frame_ts, window_seconds)
+    if s is not None:
+        s.person_id = person_id  # upgrade in place; caller bumps hit_count/status/confidence
+        if s.status == SightingStatus.unknown.value:
+            s.confidence = 0.0  # so the new (identified/review) decision's confidence wins
+    return s
+
+
+def _locked_unknown(db, sid, camera_id, ts, window) -> Sighting | None:
+    s = db.get(Sighting, sid, with_for_update=True, populate_existing=True)
+    if (
+        s is not None
+        and s.camera_id == camera_id
+        and s.person_id is None
+        and s.status in (SightingStatus.unknown.value, SightingStatus.needs_review.value)
+        and _within(s, ts, window)
+    ):
+        return s
+    return None
 
 
 def _usable(s: Sighting, person_id, ts: datetime, window: int) -> bool:

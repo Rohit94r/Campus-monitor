@@ -15,6 +15,7 @@ from app.models import Camera, Person, Sighting
 from app.models.enums import SightingSource, SightingStatus
 from app.schemas.common import Page, PageParams
 from app.schemas.sightings import LiveOut, SightingOut
+from app.services.persons import escape_like
 
 router = APIRouter()
 
@@ -109,13 +110,13 @@ def apply_filters(
     if max_confidence is not None:
         stmt = stmt.where(Sighting.confidence <= max_confidence)
     if q:
-        like = f"%{q.strip().lower()}%"
+        like = f"%{escape_like(q.strip().lower())}%"
         stmt = stmt.where(
             or_(
-                func.lower(Person.name).like(like),
-                func.lower(Person.person_code).like(like),
-                func.lower(Sighting.location_text).like(like),
-                func.lower(Camera.name).like(like),
+                func.lower(Person.name).like(like, escape="\\"),
+                func.lower(Person.person_code).like(like, escape="\\"),
+                func.lower(Sighting.location_text).like(like, escape="\\"),
+                func.lower(Camera.name).like(like, escape="\\"),
             )
         )
     return stmt

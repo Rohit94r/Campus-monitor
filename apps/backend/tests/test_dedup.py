@@ -172,3 +172,35 @@ def test_mobile_location_only_dedups_per_location(db, redis_client, make_person)
     assert not hit("Library", T0).deduplicated
     assert hit("Library", T0 + timedelta(seconds=5)).deduplicated
     assert not hit("Canteen", T0 + timedelta(seconds=6)).deduplicated
+
+
+def test_unknown_track_later_identified_upgrades_in_place(
+    db, redis_client, make_person, make_camera
+):
+    p, c = make_person(), make_camera()
+    a = rec(db, redis_client, None, c, 0, T0, track="t:9")
+    assert a.sighting.status == "unknown"
+    b = rec(db, redis_client, p, c, 0.9, T0 + timedelta(seconds=3), track="t:9")
+    assert b.deduplicated and b.sighting.id == a.sighting.id
+    s = db.get(Sighting, a.sighting.id)
+    assert s.person_id == p.id and s.status == "identified"
+    assert s.hit_count == 2 and abs(s.confidence - 0.9) < 1e-6
+    assert count(db) == 1
+
+
+def test_unknown_track_upgrade_requires_same_camera(db, redis_client, make_person, make_camera):
+    p, c1, c2 = make_person(), make_camera(), make_camera()
+    rec(db, redis_client, None, c1, 0, T0, track="t:9")
+    b = rec(db, redis_client, p, c2, 0.9, T0 + timedelta(seconds=3), track="t:9")
+    assert not b.deduplicated and count(db) == 2
+
+
+def test_redis_hit_never_overwrites_reviewed_sighting(db, redis_client, make_person, make_camera):
+    p, c = make_person(), make_camera()
+    a = rec(db, redis_client, p, c, 0.9, T0)
+    s = db.get(Sighting, a.sighting.id)
+    s.status = "confirmed"
+    db.commit()
+    b = rec(db, redis_client, p, c, 0.9, T0 + timedelta(seconds=2))
+    assert not b.deduplicated
+    assert db.get(Sighting, a.sighting.id).status == "confirmed"

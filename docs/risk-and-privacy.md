@@ -19,7 +19,8 @@ The system MUST NOT be used for: covert surveillance; tracking persons who have 
 - JWT 60 min, argon2id hashes, lockout after repeated failures, rate-limited login, forced password change on bootstrap admin.
 - Worker uses a service token that only works on `/internal/*`, which is not routed through the public gateway.
 - MinIO and Postgres/Redis are not published; snapshots/enrollment images served only through RBAC-checked endpoints, `no-store`.
-- All mutating and sensitive actions are in `audit_logs` (actor, IP, request id); audit log is admin-readable only.
+- All mutating and sensitive actions are in `audit_logs` (actor, IP, request id); audit log is admin-readable only. Views of biometric media are audited too: `snapshot.view` and `person.image.view` (repeat views of the same item by the same user within 60 s collapse into one row).
+- Password policy: 10+ chars, common-password denylist, two character classes; `must_change_password` is enforced by the API (`403 PASSWORD_CHANGE_REQUIRED`); changing/resetting a password revokes older tokens. `/metrics` requires `METRICS_TOKEN` in production.
 - Recommended: SSO/2FA not in MVP (STUB: next step = OIDC in front of Caddy or TOTP).
 
 ## 5. Data protection
@@ -30,7 +31,7 @@ The system MUST NOT be used for: covert surveillance; tracking persons who have 
 
 ## 6. Retention and deletion
 Defaults: snapshots 30 d, raw events 14 d, sightings 180 d, audit 365 d (env-configurable, `0`=forever; `RETENTION_RUN_HOUR_UTC` daily job; `python -m app.cli run-retention --dry-run`). Enrollment images and templates are kept while the person is active and consent stands. Graduation/departure: set `inactive` (not matched) then delete per policy.
-**Right to erasure** (`DELETE /persons/{id}`, admin): engine `delete_subject` (CompreFace subject + faces / SFace embeddings), `face_embeddings`, `person_images` rows and MinIO objects, all that person's snapshots, sightings, raw events; audit entry keeps only person_code + counts. Backups: erased data persists in old backups until they expire (`BACKUP_KEEP_DAYS`, default 14) - documented limitation; restore procedure must re-apply erasures (log of `person.erase` audit entries is the source).
+**Right to erasure** (`DELETE /persons/{id}`, admin): engine `delete_subject` (CompreFace subject + faces / SFace embeddings), `face_embeddings`, `person_images` rows and MinIO objects, all that person's snapshots, sightings, raw events; candidate references (`top_candidates` on other sightings and `candidates` in raw event payloads) are scrubbed of the person's id/code in the same transaction; audit entry keeps only person_code + counts. Backups: erased data persists in old backups until they expire (`BACKUP_KEEP_DAYS`, default 14) - documented limitation; restore procedure must re-apply erasures (log of `person.erase` audit entries is the source).
 
 ## 7. Accuracy and false-positive risks
 | Risk | Effect | Mitigation |

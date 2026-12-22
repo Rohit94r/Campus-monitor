@@ -39,7 +39,13 @@ def test_enrollment_is_idempotent(admin, enrolled, manifest, demo_dir):
     assert admin.get(f"/persons/{person['id']}").json()["image_count"] == person["image_count"]
     # duplicate person code -> 409
     dup = admin.post(
-        "/persons", json={"person_code": p["person_code"], "name": p["name"], "role": p["role"]}
+        "/persons",
+        json={
+            "person_code": p["person_code"],
+            "name": p["name"],
+            "role": p["role"],
+            "consent_reference": "DEMO-TEST-ONLY",
+        },
     )
     assert dup.status_code == 409
 

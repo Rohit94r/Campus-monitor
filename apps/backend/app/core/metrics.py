@@ -27,3 +27,8 @@ ENGINE_UP = Gauge("engine_up", "1 if the recognition engine is healthy", ["engin
 SNAPSHOT_VIEWS = Counter("snapshot_views_total", "Snapshot views served")
 AUDIT_EVENTS = Counter("audit_events_total", "Audit log entries written", ["action"])
 RETENTION_DELETED = Counter("retention_deleted_total", "Rows/objects purged by retention", ["kind"])
+FACES_DISCARDED = Counter(
+    "faces_discarded_total",
+    "Unknown / needs_review faces dropped without storage (camera unknown_policy=discard)",
+    ["camera_id"],
+)

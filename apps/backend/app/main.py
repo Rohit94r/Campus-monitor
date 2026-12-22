@@ -60,7 +60,7 @@ def ensure_bootstrap_admin(settings: Settings) -> bool:
                 full_name="Bootstrap Admin",
                 password_hash=hash_password(settings.admin_bootstrap_password),
                 role=UserRole.admin.value,
-                must_change_password=True,
+                must_change_password=settings.is_production,
             )
         )
     log.info("bootstrap_admin_created", username=settings.admin_bootstrap_username)

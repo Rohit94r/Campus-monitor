@@ -131,7 +131,12 @@ def enrolled(admin, manifest, demo_dir) -> dict[str, dict]:
         else:
             r = admin.post(
                 "/persons",
-                json={"person_code": p["person_code"], "name": p["name"], "role": p["role"]},
+                json={
+                    "person_code": p["person_code"],
+                    "name": p["name"],
+                    "role": p["role"],
+                    "consent_reference": "DEMO-TEST-ONLY",
+                },
             )
             assert r.status_code == 201, r.text
             person = r.json()

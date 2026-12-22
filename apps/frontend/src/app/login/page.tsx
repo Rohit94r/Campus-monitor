@@ -19,6 +19,12 @@ export default function LoginPage() {
   const [password, setPassword] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [changed, setChanged] = useState(false);
+
+  useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    setChanged(new URLSearchParams(window.location.search).get("changed") === "1");
+  }, []);
 
   useEffect(() => {
     if (user) router.replace(safeNext());
@@ -46,6 +52,9 @@ export default function LoginPage() {
         </div>
         <h1 className="text-lg font-semibold">Sign in</h1>
         <p className="text-xs text-slate-600">Authorized staff only. All access to biometric data is logged.</p>
+        {changed && !error && (
+          <p className="rounded-md bg-emerald-50 p-2 text-xs text-emerald-800">Password changed. Sign in with your new password.</p>
+        )}
         <ErrorBox message={error} />
         <Field label="Username">
           <input className={inputCls} autoComplete="username" required value={username} onChange={(e) => setUsername(e.target.value)} />

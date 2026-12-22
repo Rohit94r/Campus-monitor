@@ -130,6 +130,9 @@ def service_headers(settings):
 @pytest.fixture
 def make_person(db):
     def _make(code: str | None = None, name: str = "Test Person", role: str = "student", **kw):
+        from datetime import UTC, datetime
+
+        kw.setdefault("consent_recorded_at", datetime.now(UTC))
         p = Person(person_code=code or f"S{uuid.uuid4().hex[:6]}", name=name, role=role, **kw)
         db.add(p)
         db.commit()

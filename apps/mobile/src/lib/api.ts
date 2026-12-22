@@ -75,9 +75,18 @@ export async function me(baseUrl: string, token: string) {
 }
 
 export async function listCameras(baseUrl: string, token: string): Promise<Camera[]> {
-  const data = await request<Camera[] | { items: Camera[] }>(baseUrl, "/cameras?limit=200", { token });
+  const data = await request<Camera[] | { items: Camera[] }>(baseUrl, "/cameras?active=true&kind=mobile", { token });
   const items = Array.isArray(data) ? data : (data.items ?? []);
   return items.filter((c) => c.active !== false);
+}
+
+export async function changePassword(baseUrl: string, token: string, currentPassword: string, newPassword: string) {
+  return request<void>(baseUrl, "/auth/change-password", {
+    method: "POST",
+    token,
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ current_password: currentPassword, new_password: newPassword }),
+  });
 }
 
 export interface Place {

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Restore from a backup made by backup.sh. DESTRUCTIVE: replaces the app DB (and CompreFace DB / MinIO
 # bucket contents when present in the backup).
-#   ./scripts/ops/restore.sh <backup dir | campusface-*.tar.gpg> [--yes]
+#   ./scripts/ops/restore.sh <backup dir | campusface-*.tar.gpg> [--yes] [--with-compreface]
 # Encrypted archives need BACKUP_ENCRYPT_PASSPHRASE (env or .env). Test on a scratch VPS regularly.
 set -euo pipefail
 # shellcheck source=scripts/ops/lib.sh
@@ -9,9 +9,11 @@ set -euo pipefail
 need docker
 require_env_file
 
-SRC="${1:-}"; YES=0
-[ "${2:-}" = "--yes" ] && YES=1
-[ -n "$SRC" ] || die "usage: restore.sh <backup dir | archive.tar.gpg> [--yes]"
+SRC="${1:-}"; YES=0; WITH_CF=0
+for a in "${@:2}"; do
+  case "$a" in --yes) YES=1 ;; --with-compreface) WITH_CF=1 ;; esac
+done
+[ -n "$SRC" ] || die "usage: restore.sh <backup dir | archive.tar.gpg> [--yes] [--with-compreface]"
 [ -e "$SRC" ] || die "not found: $SRC"
 
 PGUSER="$(env_get POSTGRES_USER campusface)"
@@ -61,10 +63,12 @@ if [ -f "$DIR/minio.tar" ]; then
   ' < "$DIR/minio.tar"
 fi
 
-if [ -f "$DIR/compreface.dump" ]; then
+if [ -f "$DIR/compreface.dump" ] && [ "$WITH_CF" -ne 1 ]; then
+  warn "backup contains compreface.dump but --with-compreface was not given: skipping CompreFace restore"
+elif [ -f "$DIR/compreface.dump" ]; then
   log "restoring CompreFace database"
-  compose stop compreface-api compreface-admin compreface-fe 2>/dev/null || true
-  compose up -d --wait compreface-postgres-db
+  compose --profile compreface stop compreface-api compreface-admin compreface-fe 2>/dev/null || true
+  compose --profile compreface up -d --wait compreface-postgres-db
   compose exec -T compreface-postgres-db pg_restore -U postgres -d frs --clean --if-exists --no-owner < "$DIR/compreface.dump" \
     || warn "CompreFace pg_restore reported errors; check the CompreFace UI"
 fi

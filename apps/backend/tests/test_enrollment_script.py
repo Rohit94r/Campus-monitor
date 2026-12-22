@@ -46,11 +46,14 @@ def test_dry_run(script, tree, capsys):
 
 
 def test_in_process_idempotent(script, tree, db, fake_engine, fake_store, capsys):
-    assert script.main(["--root", str(tree), "--in-process"]) == 0
+    assert script.main(["--root", str(tree), "--in-process", "--consent-reference", "F-1"]) == 0
     out = capsys.readouterr().out
     assert "persons created=2" in out and "enrolled=3" in out
     assert len(db.scalars(select(PersonImage)).all()) == 3
-    assert script.main(["--root", str(tree), "--in-process", "--json"]) == 0
+    assert (
+        script.main(["--root", str(tree), "--in-process", "--json", "--consent-reference", "F-1"])
+        == 0
+    )
     assert '"images_duplicate": 3' in capsys.readouterr().out
     assert db.scalars(select(Person).where(Person.person_code == "S1")).one().name == "Asha Patel"
 
@@ -59,7 +62,7 @@ def test_in_process_failure_exit_code(script, tmp_path, db, fake_engine, fake_st
     d = tmp_path / "students" / "S9_No_Face"
     d.mkdir(parents=True)
     (d / "a.jpg").write_bytes(make_image(1, faces=0))
-    assert script.main(["--root", str(tmp_path), "--in-process"]) == 1
+    assert script.main(["--root", str(tmp_path), "--in-process", "--consent-reference", "F-1"]) == 1
     assert "NO_FACE_DETECTED" in capsys.readouterr().out
 
 
@@ -72,7 +75,16 @@ def test_http_mode(
         return TestClient(app)
 
     monkeypatch.setattr(httpx, "Client", fake_client)
-    argv = ["--root", str(tree), "--base-url", "http://testserver", "--token", token]
+    argv = [
+        "--root",
+        str(tree),
+        "--base-url",
+        "http://testserver",
+        "--token",
+        token,
+        "--consent-reference",
+        "F-1",
+    ]
     assert script.main(argv) == 0
     assert "persons created=2" in capsys.readouterr().out
     assert len(db.scalars(select(PersonImage)).all()) == 3
@@ -83,3 +95,30 @@ def test_http_mode(
 
 def test_missing_root(script, tmp_path):
     assert script.main(["--root", str(tmp_path / "nope")]) == 2
+
+
+def test_http_mode_image_limit_skips_like_in_process(
+    script, tmp_path, client, admin_headers, db, fake_engine, fake_store, monkeypatch, capsys
+):
+    token = admin_headers["Authorization"].removeprefix("Bearer ")
+    monkeypatch.setattr(httpx, "Client", lambda *a, **kw: TestClient(app))
+    d = tmp_path / "students" / "S7_Seven"
+    d.mkdir(parents=True)
+    for i in range(7):
+        (d / f"{i}.jpg").write_bytes(make_image(7000 + i))
+    argv = [
+        "--root",
+        str(tmp_path),
+        "--base-url",
+        "http://t",
+        "--token",
+        token,
+        "--consent-reference",
+        "FORM-1",
+        "--json",
+    ]
+    assert script.main(argv) == 0
+    out = capsys.readouterr().out
+    assert '"images_enrolled": 5' in out and '"images_skipped_limit": 2' in out
+    p = db.scalars(select(Person).where(Person.person_code == "S7")).one()
+    assert p.consent_reference == "FORM-1" and p.consent_recorded_at is not None
