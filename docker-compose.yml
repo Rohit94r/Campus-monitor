@@ -1,0 +1,487 @@
+# CampusFace compose. Project name: campusface.
+#
+# Profiles: (default)   stack runnable on a Mac, RECOGNITION_ENGINE=opencv_sface
+#           compreface  adds the CompreFace services (amd64 only; VPS default engine)
+#           dev         adds mediamtx (RTSP server) + mock-streamer (loops data/mock-videos/*.mp4)
+#
+# This base file is DEV/LOCAL: gateway on ${GATEWAY_HTTP_PORT:-8080}, backend/frontend on loopback
+# 8000/3000 for debugging. PRODUCTION: add docker-compose.prod.yml (only Caddy publishes 80/443).
+# Memory limits are sized for a 4 vCPU / 8 GB VPS and are ceilings, not reservations. The CompreFace
+# profile adds ~4 GB; see docs/deployment-vps.md for the budget.
+name: campusface
+
+x-env: &env
+  env_file: .env
+
+x-restart: &restart
+  restart: unless-stopped
+
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "5"
+
+networks:
+  internal:
+
+volumes:
+  pg_data:
+  redis_data:
+  minio_data:
+  caddy_data:
+  caddy_config:
+  compreface_db_data:
+
+services:
+  # ------------------------------------------------------------------ edge
+  gateway:
+    <<: [*env, *restart]
+    image: caddy:2.11.9-alpine
+    container_name: cf-gateway
+    environment:
+      DOMAIN: ${DOMAIN:-localhost}
+    ports:
+      - "${GATEWAY_HTTP_PORT:-8080}:80"
+      - "${GATEWAY_HTTPS_PORT:-8443}:443"
+    volumes:
+      - ./infra/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    networks: [internal]
+    depends_on:
+      backend: {condition: service_healthy}
+      frontend: {condition: service_healthy}
+    healthcheck:
+      # Served by the plain-HTTP 127.0.0.1 site in the Caddyfile (never redirected to HTTPS).
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:80/healthz >/dev/null || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+    logging: *logging
+    deploy:
+      resources:
+        limits: {memory: 192m}
+
+  frontend:
+    <<: [*env, *restart]
+    build:
+      context: ./apps/frontend
+      args:
+        NEXT_PUBLIC_API_BASE_URL: ${NEXT_PUBLIC_API_BASE_URL:-}
+        NEXT_PUBLIC_COLLEGE_NAME: ${NEXT_PUBLIC_COLLEGE_NAME:-Demo College}
+    container_name: cf-frontend
+    environment:
+      BACKEND_INTERNAL_URL: http://backend:8000
+    ports:
+      - "127.0.0.1:3000:3000"   # dev only (removed by docker-compose.prod.yml)
+    networks: [internal]
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:3000/api/health >/dev/null || exit 1"]
+      interval: 15s
+      timeout: 5s
+      start_period: 30s
+      retries: 5
+    logging: *logging
+    deploy:
+      resources:
+        limits: {memory: 512m}
+
+  # ------------------------------------------------------------------ app
+  # One-shot: applies Alembic migrations before backend starts (backend runs with RUN_MIGRATIONS=false,
+  # so gunicorn workers never race on the schema). Same image as backend.
+  migrate:
+    <<: *env
+    build: ./apps/backend
+    image: campusface-backend:local
+    container_name: cf-migrate
+    command: ["alembic", "upgrade", "head"]
+    restart: "no"
+    environment:
+      POSTGRES_HOST: postgres
+      REDIS_HOST: redis
+      DATABASE_URL: ""
+      REDIS_URL: ""
+      RUN_MIGRATIONS: "false"
+    networks: [internal]
+    depends_on:
+      postgres: {condition: service_healthy}
+    logging: *logging
+
+  # One-shot: creates the PRIVATE snapshot bucket (no anonymous policy). Idempotent.
+  # minio/mc is not pullable; bitnamilegacy/minio-client is the same mc binary (see risk notes).
+  minio-init:
+    <<: *env
+    image: bitnamilegacy/minio-client:2025.7.21
+    container_name: cf-minio-init
+    restart: "no"
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        set -e
+        mc alias set local "http://minio:9000" "$${MINIO_ACCESS_KEY}" "$${MINIO_SECRET_KEY}"
+        mc mb --ignore-existing "local/$${MINIO_BUCKET:-campusface}"
+        mc anonymous set none "local/$${MINIO_BUCKET:-campusface}"
+        echo "bucket $${MINIO_BUCKET:-campusface} ready (private)"
+    networks: [internal]
+    depends_on:
+      minio: {condition: service_healthy}
+    logging: *logging
+
+  backend:
+    <<: [*env, *restart]
+    build: ./apps/backend
+    image: campusface-backend:local
+    container_name: cf-backend
+    environment:
+      POSTGRES_HOST: postgres
+      REDIS_HOST: redis
+      DATABASE_URL: ""   # derived in Settings from POSTGRES_* (handles special characters)
+      REDIS_URL: ""
+      RUN_MIGRATIONS: "false"   # done by the `migrate` service
+    ports:
+      - "127.0.0.1:8000:8000"   # dev only (removed by docker-compose.prod.yml)
+    volumes:
+      - ./models:/models:ro
+      - ./data/enrollment:/enrollment:ro
+      - ./data/mock-videos:/data/mock-videos:ro
+    networks: [internal]
+    depends_on:
+      migrate: {condition: service_completed_successfully}
+      minio-init: {condition: service_completed_successfully}
+      postgres: {condition: service_healthy}
+      redis: {condition: service_healthy}
+      minio: {condition: service_healthy}
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=4).status == 200 else 1)"]
+      interval: 15s
+      timeout: 5s
+      start_period: 40s
+      retries: 5
+    logging: *logging
+    deploy:
+      resources:
+        limits: {memory: 1536m, cpus: "2.0"}
+
+  # Daily data-retention sidecar: runs snapshot/raw-event/sighting/audit purges at
+  # RETENTION_RUN_HOUR_UTC every day (audit entry `retention.run`). Enforced by default so a plain
+  # `make up` / deploy never keeps biometric snapshots beyond RETENTION_SNAPSHOTS_DAYS.
+  retention:
+    <<: [*env, *restart]
+    image: campusface-backend:local
+    container_name: cf-retention
+    command: ["python", "-m", "app.jobs.retention", "--loop"]
+    environment:
+      POSTGRES_HOST: postgres
+      REDIS_HOST: redis
+      DATABASE_URL: ""
+      REDIS_URL: ""
+      RUN_MIGRATIONS: "false"
+    networks: [internal]
+    depends_on:
+      backend: {condition: service_healthy}
+    healthcheck:
+      test: ["CMD-SHELL", "grep -l app.jobs.retention /proc/[0-9]*/cmdline >/dev/null 2>&1 || exit 1"]
+      interval: 60s
+      timeout: 5s
+      retries: 3
+    logging: *logging
+    deploy:
+      resources:
+        limits: {memory: 256m}
+
+  worker:
+    <<: [*env, *restart]
+    build: ./apps/worker
+    image: campusface-worker:local
+    container_name: cf-worker
+    command: ["python", "-m", "worker.main"]
+    environment:
+      BACKEND_INTERNAL_URL: http://backend:8000
+      REDIS_HOST: redis
+      REDIS_URL: ""
+    volumes:
+      - ./models:/models:ro
+      - ./data/mock-videos:/data/mock-videos:ro
+    networks: [internal]
+    depends_on:
+      backend: {condition: service_healthy}
+      redis: {condition: service_healthy}
+    healthcheck:
+      test: ["CMD", "python", "-m", "worker.healthcheck"]
+      interval: 30s
+      timeout: 5s
+      start_period: 30s
+      retries: 3
+    logging: *logging
+    deploy:
+      resources:
+        limits: {memory: 1536m, cpus: "2.0"}
+
+  rq-worker:
+    <<: [*env, *restart]
+    build: ./apps/worker
+    image: campusface-worker:local
+    container_name: cf-rq-worker
+    command: ["sh", "-c", "exec rq worker -u \"redis://:$${REDIS_PASSWORD}@redis:6379/0\" $${WORKER_RQ_QUEUE:-recognition}"]
+    environment:
+      BACKEND_INTERNAL_URL: http://backend:8000
+    networks: [internal]
+    depends_on:
+      backend: {condition: service_healthy}
+      redis: {condition: service_healthy}
+    healthcheck:
+      test: ["CMD-SHELL", "pgrep -f 'rq worker' >/dev/null || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+    logging: *logging
+    deploy:
+      resources:
+        limits: {memory: 768m}
+
+  # ------------------------------------------------------------------ data stores
+  postgres:
+    <<: *restart
+    image: postgres:16.16-alpine
+    container_name: cf-postgres
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-campusface}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env (run make env)}
+      POSTGRES_DB: ${POSTGRES_DB:-campusface}
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+    networks: [internal]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    logging: *logging
+    deploy:
+      resources:
+        limits: {memory: 768m}
+
+  redis:
+    <<: *restart
+    image: redis:7.4.12-alpine
+    container_name: cf-redis
+    command: ["sh", "-c", "exec redis-server --requirepass \"$${REDIS_PASSWORD}\" --appendonly yes --maxmemory 256mb --maxmemory-policy noeviction"]
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?set REDIS_PASSWORD in .env (run make env)}
+    volumes:
+      - redis_data:/data
+    networks: [internal]
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli --no-auth-warning -a \"$${REDIS_PASSWORD}\" ping | grep -q PONG"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    logging: *logging
+    deploy:
+      resources:
+        limits: {memory: 320m}
+
+  # RISK: upstream minio/minio is archived and gone from Docker Hub. bitnamilegacy/minio is a frozen,
+  # unpatched copy of the same server. The code only uses the generic S3 API (MINIO_ENDPOINT), so it
+  # can be swapped (e.g. rustfs/rustfs, Garage, or AWS S3). See docs/risk-and-privacy.md.
+  # The bucket is created by the `minio-init` one-shot (MINIO_DEFAULT_BUCKETS kept as belt-and-braces).
+  # Port 9000/9001 are never published; use `docker compose exec` or an SSH tunnel for the console.
+  minio:
+    <<: *restart
+    image: bitnamilegacy/minio:2025.7.23
+    container_name: cf-minio
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ACCESS_KEY:-campusface}
+      MINIO_ROOT_PASSWORD: ${MINIO_SECRET_KEY:?set MINIO_SECRET_KEY in .env (run make env)}
+      MINIO_DEFAULT_BUCKETS: ${MINIO_BUCKET:-campusface}
+      MINIO_SCHEME: http
+    volumes:
+      - minio_data:/bitnami/minio/data
+    networks: [internal]
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://localhost:9000/minio/health/live >/dev/null || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+    logging: *logging
+    deploy:
+      resources:
+        limits: {memory: 512m}
+
+  # ---------------------------------------------------------------- profile: compreface (amd64 only)
+  # Service names are fixed by CompreFace itself (its nginx/api resolve these hostnames).
+  compreface-postgres-db:
+    <<: *restart
+    profiles: [compreface]
+    image: exadel/compreface-postgres-db:${COMPREFACE_VERSION:-1.2.0}
+    container_name: cf-compreface-db
+    platform: linux/amd64
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ${COMPREFACE_POSTGRES_PASSWORD:?set COMPREFACE_POSTGRES_PASSWORD in .env}
+      POSTGRES_DB: frs
+    volumes:
+      - compreface_db_data:/var/lib/postgresql/data
+    networks: [internal]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d frs"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    logging: *logging
+    deploy:
+      resources:
+        limits: {memory: 384m}
+
+  compreface-admin:
+    <<: *restart
+    profiles: [compreface]
+    image: exadel/compreface-admin:${COMPREFACE_VERSION:-1.2.0}
+    container_name: cf-compreface-admin
+    platform: linux/amd64
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ${COMPREFACE_POSTGRES_PASSWORD}
+      POSTGRES_URL: jdbc:postgresql://compreface-postgres-db:5432/frs
+      SPRING_PROFILES_ACTIVE: dev
+      ENABLE_EMAIL_SERVER: "false"
+      ADMIN_JAVA_OPTS: ${COMPREFACE_ADMIN_JAVA_OPTS:--Xmx1g}
+      MAX_FILE_SIZE: 5MB
+      MAX_REQUEST_SIZE: 10MB
+    networks: [internal]
+    depends_on:
+      compreface-postgres-db: {condition: service_healthy}
+    logging: *logging
+    deploy:
+      resources:
+        limits: {memory: 1280m}
+
+  compreface-api:
+    <<: *restart
+    profiles: [compreface]
+    image: exadel/compreface-api:${COMPREFACE_VERSION:-1.2.0}
+    container_name: cf-compreface-api
+    platform: linux/amd64
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ${COMPREFACE_POSTGRES_PASSWORD}
+      POSTGRES_URL: jdbc:postgresql://compreface-postgres-db:5432/frs
+      SPRING_PROFILES_ACTIVE: dev
+      API_JAVA_OPTS: ${COMPREFACE_API_JAVA_OPTS:--Xmx2g}
+      SAVE_IMAGES_TO_DB: "true"
+      MAX_FILE_SIZE: 5MB
+      MAX_REQUEST_SIZE: 10MB
+      CONNECTION_TIMEOUT: "10000"
+      READ_TIMEOUT: "60000"
+    networks: [internal]
+    depends_on:
+      compreface-postgres-db: {condition: service_healthy}
+      compreface-admin: {condition: service_started}
+      compreface-core: {condition: service_healthy}
+    healthcheck:
+      # Spring actuator is not guaranteed; any HTTP response from the API means the JVM is serving.
+      # UNVERIFIED on this arm64 Mac (image is amd64-only); verify on the VPS with `docker compose ps`.
+      test: ["CMD-SHELL", "curl -s -o /dev/null http://localhost:8080/ || exit 1"]
+      interval: 30s
+      timeout: 10s
+      start_period: 120s
+      retries: 10
+    logging: *logging
+    deploy:
+      resources:
+        limits: {memory: 2560m}
+
+  compreface-core:
+    <<: *restart
+    profiles: [compreface]
+    image: exadel/compreface-core:${COMPREFACE_VERSION:-1.2.0}
+    container_name: cf-compreface-core
+    platform: linux/amd64
+    environment:
+      ML_PORT: "3000"
+      IMG_LENGTH_LIMIT: "640"
+      # One process: each uWSGI worker loads its own TF models (~1.5 GB); 2 workers were OOM-killed
+      # (signal 9) at the old 2g limit, verified under Rosetta. Raise for GPU / larger hosts.
+      UWSGI_PROCESSES: "${COMPREFACE_CORE_PROCESSES:-1}"
+      UWSGI_THREADS: "1"
+    networks: [internal]
+    healthcheck:
+      # Documented by upstream compose for the core service.
+      test: ["CMD-SHELL", "curl -fsS http://localhost:3000/healthcheck >/dev/null || exit 1"]
+      interval: 30s
+      timeout: 10s
+      start_period: 90s
+      retries: 10
+    logging: *logging
+    deploy:
+      resources:
+        limits: {memory: 3g}
+
+  compreface-fe:
+    <<: *restart
+    profiles: [compreface]
+    image: exadel/compreface-fe:${COMPREFACE_VERSION:-1.2.0}
+    container_name: cf-compreface-fe
+    platform: linux/amd64
+    environment:
+      # required by the image's nginx template (see CompreFace's official docker-compose)
+      CLIENT_MAX_BODY_SIZE: 10M
+      PROXY_READ_TIMEOUT: 60000ms
+      PROXY_CONNECT_TIMEOUT: 10000ms
+    ports:
+      # Loopback only: admin UI to create the recognition service + API key. On a VPS use an SSH tunnel:
+      #   ssh -L 8001:127.0.0.1:8001 user@vps   then open http://localhost:8001
+      - "127.0.0.1:${COMPREFACE_UI_PORT:-8001}:80"
+    networks: [internal]
+    depends_on:
+      compreface-api: {condition: service_started}
+      compreface-admin: {condition: service_started}
+    logging: *logging
+    deploy:
+      resources:
+        limits: {memory: 128m}
+
+  # ---------------------------------------------------------------- profile: dev
+  mediamtx:
+    <<: *restart
+    profiles: [dev]
+    image: bluenviron/mediamtx:1.23.0
+    container_name: cf-mediamtx
+    ports:
+      - "127.0.0.1:8554:8554"
+    networks: [internal]
+    logging: *logging
+    # The upstream image is scratch-based (no shell/wget), so no container healthcheck is possible;
+    # mock-streamer retries its publish until mediamtx accepts connections.
+
+  mock-streamer:
+    <<: *restart
+    profiles: [dev]
+    image: linuxserver/ffmpeg:version-9.1-cli
+    container_name: cf-mock-streamer
+    entrypoint: ["/bin/sh", "-c"]
+    # Loops every data/mock-videos/*.mp4 to rtsp://mediamtx:8554/<basename>. Retries until mediamtx is up.
+    # Example: data/mock-videos/gate.mp4 -> rtsp://mediamtx:8554/gate (camera rtsp_url in the dashboard).
+    command:
+      - |
+        set -e
+        for f in /data/mock-videos/*.mp4; do
+          [ -e "$$f" ] || { echo "no mock videos in /data/mock-videos"; sleep 3600; exit 0; }
+          n=$$(basename "$$f" .mp4)
+          ( while true; do
+              ffmpeg -hide_banner -loglevel warning -re -stream_loop -1 -i "$$f" -c copy -f rtsp -rtsp_transport tcp "rtsp://mediamtx:8554/$$n" || sleep 2
+            done ) &
+        done
+        wait
+    volumes:
+      - ./data/mock-videos:/data/mock-videos:ro
+    networks: [internal]
+    depends_on: [mediamtx]
+    logging: *logging
+    healthcheck:
+      test: ["CMD-SHELL", "pgrep -x ffmpeg >/dev/null || exit 1"]
+      interval: 30s
+      timeout: 5s
+      start_period: 20s
+      retries: 3

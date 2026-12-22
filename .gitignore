@@ -1,0 +1,33 @@
+# python
+.venv/
+venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+*.egg-info/
+# node / expo
+node_modules/
+.next/
+.expo/
+dist/
+# env + secrets
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+# data and models (biometric / large; never commit)
+data/
+models/*.onnx
+models/
+snapshots/
+backups/
+*.sqlite
+*.db
+.DS_Store
+graphify-out/
+
+# QA screenshots show demo-dataset faces labelled as students: keep local, never publish
+docs/screenshots/

@@ -1,0 +1,67 @@
+# CampusFace gateway. DOMAIN comes from the environment:
+#   DOMAIN=campus.example.edu  -> automatic Let's Encrypt HTTPS (ports 80+443 must be reachable)
+#   DOMAIN=localhost           -> Caddy internal CA (browser warning) on https; http redirects to https
+#   DOMAIN=:80                 -> plain HTTP (local dev only)
+{
+	# No remote config API; the gateway is configured only by this file.
+	admin off
+}
+
+# Health endpoint for the container healthcheck. Plain HTTP on the loopback address only, so it is
+# never subject to the https redirect. Not reachable via the public hostname.
+http://127.0.0.1:80 {
+	respond /healthz 200
+	respond 404
+}
+
+{$DOMAIN:localhost} {
+	encode zstd gzip
+
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "DENY"
+		Referrer-Policy "no-referrer"
+		# camera=(self) is required by the /capture PWA page
+		Permissions-Policy "camera=(self), microphone=(), geolocation=()"
+		Content-Security-Policy "frame-ancestors 'none'"
+		-Server
+	}
+
+	# Never expose worker-only, metrics or object-store surfaces publicly.
+	@private path /api/v1/internal /api/v1/internal/* /internal /internal/* /metrics /metrics/*
+	handle @private {
+		respond "Not found" 404
+	}
+
+	handle /healthz {
+		respond 200
+	}
+
+	# Backend: REST API, health, OpenAPI docs (404 from the app unless ENABLE_DOCS=true).
+	# Enrollment uploads can carry several 5-8 MB photos; everything else is capped lower below.
+	@backend path /api/v1/* /health /health/* /docs /docs/* /openapi.json
+	handle @backend {
+		request_body {
+			max_size 60MB
+		}
+		reverse_proxy backend:8000 {
+			transport http {
+				response_header_timeout 120s
+			}
+		}
+	}
+
+	# Everything else (including /api/health owned by Next.js and /capture) -> frontend.
+	handle {
+		request_body {
+			max_size 2MB
+		}
+		reverse_proxy frontend:3000
+	}
+
+	log {
+		output stdout
+		format json
+	}
+}

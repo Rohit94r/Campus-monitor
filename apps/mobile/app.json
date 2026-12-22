@@ -1,0 +1,41 @@
+{
+  "expo": {
+    "name": "CampusFace Capture",
+    "slug": "campusface-mobile",
+    "version": "0.1.0",
+    "orientation": "portrait",
+    "userInterfaceStyle": "light",
+    "scheme": "campusface",
+    "ios": {
+      "supportsTablet": false,
+      "bundleIdentifier": "edu.campus.campusface",
+      "infoPlist": {
+        "NSCameraUsageDescription": "CampusFace uses the camera to capture a photo of a consenting, enrolled student or staff member so it can be matched against the college's enrollment records. Use only on campus, with consent.",
+        "NSPhotoLibraryUsageDescription": "CampusFace lets you pick an existing photo to run the same consented campus recognition check."
+      }
+    },
+    "android": {
+      "package": "edu.campus.campusface",
+      "permissions": ["CAMERA"]
+    },
+    "web": { "bundler": "metro", "output": "single" },
+    "plugins": [
+      [
+        "expo-camera",
+        {
+          "cameraPermission": "CampusFace uses the camera to capture a photo of a consenting, enrolled person for campus recognition. Authorized college use only."
+        }
+      ],
+      [
+        "expo-image-picker",
+        {
+          "photosPermission": "CampusFace lets you pick an existing photo for consented campus recognition."
+        }
+      ],
+      "expo-secure-store"
+    ],
+    "extra": {
+      "defaultApiBaseUrl": ""
+    }
+  }
+}

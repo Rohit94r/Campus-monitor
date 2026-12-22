@@ -1,0 +1,43 @@
+# Production overrides. Usage (scripts/ops/deploy.sh does this for you):
+#   docker compose -f docker-compose.yml -f docker-compose.prod.yml [--profile compreface] up -d --build
+# - Only Caddy publishes host ports (80/443). Backend/frontend dev ports are removed.
+# - ENV=production: the backend refuses to boot with CHANGE_ME secrets, docs are off unless ENABLE_DOCS.
+# - Cookies are Secure; CORS is locked to the public origin (same-origin in practice).
+# Requires Docker Compose >= 2.24 (`!reset` / `!override` tags). bootstrap-vps.sh installs a current one.
+services:
+  gateway:
+    ports: !override
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"   # HTTP/3
+    environment:
+      DOMAIN: ${DOMAIN:?set DOMAIN in .env for production (e.g. campus.example.edu)}
+
+  frontend:
+    ports: !reset []
+
+  backend:
+    ports: !reset []
+    environment:
+      ENV: production
+      COOKIE_SECURE: "true"
+      CORS_ORIGINS: https://${DOMAIN:?set DOMAIN in .env}
+      ENABLE_DOCS: ${ENABLE_DOCS:-false}
+      WEB_CONCURRENCY: ${WEB_CONCURRENCY:-2}
+
+  worker:
+    environment:
+      ENV: production
+
+  rq-worker:
+    environment:
+      ENV: production
+
+  retention:
+    environment:
+      ENV: production
+
+  # Keep the unauthenticated-ish dev RTSP server off the public host in production (compose "dev"
+  # profile is not meant for production, but be explicit if someone enables it).
+  mediamtx:
+    ports: !reset []

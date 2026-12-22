@@ -1,0 +1,11 @@
+{
+  "name": "CampusFace Capture",
+  "short_name": "Capture",
+  "description": "Consented campus recognition - mobile capture",
+  "start_url": "/capture",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#f8fafc",
+  "theme_color": "#1e3a8a",
+  "icons": [{ "src": "/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" }]
+}
